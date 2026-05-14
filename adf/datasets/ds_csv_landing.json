@@ -1,0 +1,49 @@
+{
+  "name": "ds_csv_landing",
+  "type": "Microsoft.DataFactory/factories/datasets",
+  "properties": {
+    "description": "Source CSV files in the ADLS Gen2 landing container. Parameterized on file name so the same dataset handles any batch file.",
+    "linkedServiceName": {
+      "referenceName": "ls_adls_financial_pipeline",
+      "type": "LinkedServiceReference"
+    },
+    "parameters": {
+      "p_file_name": {
+        "type": "string",
+        "defaultValue": "transactions_sample.csv"
+      }
+    },
+    "type": "DelimitedText",
+    "typeProperties": {
+      "location": {
+        "type": "AzureBlobFSLocation",
+        "fileName": {
+          "value": "@dataset().p_file_name",
+          "type": "Expression"
+        },
+        "folderPath": "transactions",
+        "fileSystem": "landing"
+      },
+      "columnDelimiter": ",",
+      "rowDelimiter": "\n",
+      "firstRowAsHeader": true,
+      "encodingName": "UTF-8",
+      "quoteChar": "\"",
+      "escapeChar": "\\"
+    },
+    "schema": [
+      { "name": "step",           "type": "String" },
+      { "name": "type",           "type": "String" },
+      { "name": "amount",         "type": "String" },
+      { "name": "nameOrig",       "type": "String" },
+      { "name": "oldbalanceOrg",  "type": "String" },
+      { "name": "newbalanceOrig", "type": "String" },
+      { "name": "nameDest",       "type": "String" },
+      { "name": "oldbalanceDest", "type": "String" },
+      { "name": "newbalanceDest", "type": "String" },
+      { "name": "isFraud",        "type": "String" },
+      { "name": "isFlaggedFraud", "type": "String" }
+    ],
+    "annotations": [ "financial-pipeline", "source", "paysim" ]
+  }
+}

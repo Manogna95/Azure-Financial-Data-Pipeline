@@ -1,0 +1,26 @@
+{
+  "name": "ls_synapse_serverless_financial_pipeline",
+  "type": "Microsoft.DataFactory/factories/linkedservices",
+  "properties": {
+    "description": "Azure Synapse Analytics Serverless SQL Pool — used for reconciliation checks only. No Dedicated Pool.",
+    "type": "AzureSqlDW",
+    "typeProperties": {
+      "connectionString": "Integrated Security=False;Encrypt=True;Connection Timeout=30;Data Source=synw-financial-pipeline-ondemand.sql.azuresynapse.net;Initial Catalog=financial_pipeline",
+      "authenticationType": "ManagedIdentity"
+    },
+    "annotations": [
+      "financial-pipeline",
+      "synapse-serverless",
+      "reconciliation"
+    ],
+    "connectVia": {
+      "referenceName": "AutoResolveIntegrationRuntime",
+      "type": "IntegrationRuntimeReference"
+    }
+  },
+  "_setupNotes": {
+    "endpoint": "Replace 'synw-financial-pipeline' with your actual Synapse workspace name",
+    "serverlessEndpoint": "Serverless SQL endpoint ends in '-ondemand.sql.azuresynapse.net' (NOT '.sql.azuresynapse.net' which is Dedicated)",
+    "permission": "Grant ADF Managed Identity 'db_datareader' on the financial_pipeline database in Synapse Studio → Manage → Access control"
+  }
+}

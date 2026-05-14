@@ -1,0 +1,22 @@
+{
+  "name": "ls_adls_financial_pipeline",
+  "type": "Microsoft.DataFactory/factories/linkedservices",
+  "properties": {
+    "description": "ADLS Gen2 storage account for the financial pipeline medallion layers.",
+    "type": "AzureBlobFS",
+    "typeProperties": {
+      "url": "https://adlsfinpipeline.dfs.core.windows.net",
+      "accountKind": "StorageV2",
+      "authenticationType": "ManagedIdentity"
+    },
+    "annotations": [
+      "financial-pipeline",
+      "adls-gen2",
+      "managed-identity"
+    ],
+    "connectVia": {
+      "referenceName": "AutoResolveIntegrationRuntime",
+      "type": "IntegrationRuntimeReference"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "ds_adls_bronze_raw",
+  "type": "Microsoft.DataFactory/factories/datasets",
+  "properties": {
+    "description": "Sink dataset — raw CSV staged in the Bronze container before the Databricks notebook converts it to Delta. ADF Copy writes here verbatim; schema enforcement happens in the notebook.",
+    "linkedServiceName": {
+      "referenceName": "ls_adls_financial_pipeline",
+      "type": "LinkedServiceReference"
+    },
+    "parameters": {
+      "p_file_name": {
+        "type": "string",
+        "defaultValue": "transactions_sample.csv"
+      },
+      "p_batch_date": {
+        "type": "string"
+      }
+    },
+    "type": "DelimitedText",
+    "typeProperties": {
+      "location": {
+        "type": "AzureBlobFSLocation",
+        "fileName": {
+          "value": "@dataset().p_file_name",
+          "type": "Expression"
+        },
+        "folderPath": {
+          "value": "@concat('transactions/raw/', replace(dataset().p_batch_date, '-', '/'))",
+          "type": "Expression"
+        },
+        "fileSystem": "bronze"
+      },
+      "columnDelimiter": ",",
+      "rowDelimiter": "\n",
+      "firstRowAsHeader": true,
+      "encodingName": "UTF-8"
+    },
+    "annotations": [ "financial-pipeline", "bronze", "sink" ]
+  }
+}

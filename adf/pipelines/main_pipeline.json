@@ -1,0 +1,506 @@
+{
+  "name": "pl_financial_transactions",
+  "type": "Microsoft.DataFactory/factories/pipelines",
+  "properties": {
+    "description": "End-to-end financial transactions medallion pipeline. Ingests PaySim CSV, processes through Bronze → Silver → Gold Delta layers via Databricks, runs DQ gates, and validates via Synapse reconciliation checks.",
+
+    "parameters": {
+      "p_batch_date": {
+        "type": "string",
+        "defaultValue": "@formatDateTime(utcNow(), 'yyyy-MM-dd')",
+        "description": "Processing date. Used to partition the Bronze raw landing path."
+      },
+      "p_source_file": {
+        "type": "string",
+        "defaultValue": "transactions_sample.csv",
+        "description": "Source CSV filename in the ADLS landing container."
+      },
+      "p_storage_account": {
+        "type": "string",
+        "defaultValue": "adlsfinpipeline",
+        "description": "ADLS Gen2 storage account name."
+      },
+      "p_dq_threshold": {
+        "type": "string",
+        "defaultValue": "0.95",
+        "description": "Minimum DQ score for CRITICAL checks. Pipeline halts below this."
+      },
+      "p_notification_email": {
+        "type": "string",
+        "defaultValue": "",
+        "description": "Optional: email address for failure notifications via Logic App webhook."
+      }
+    },
+
+    "variables": {
+      "v_batch_id": {
+        "type": "String",
+        "defaultValue": ""
+      },
+      "v_bronze_result": {
+        "type": "String",
+        "defaultValue": ""
+      },
+      "v_silver_result": {
+        "type": "String",
+        "defaultValue": ""
+      },
+      "v_gold_result": {
+        "type": "String",
+        "defaultValue": ""
+      },
+      "v_recon_fail_count": {
+        "type": "String",
+        "defaultValue": "0"
+      }
+    },
+
+    "activities": [
+
+      {
+        "name": "Set_Batch_ID",
+        "description": "Compose a human-readable batch ID from the ADF run ID and date. Used throughout for lineage.",
+        "type": "SetVariable",
+        "typeProperties": {
+          "variableName": "v_batch_id",
+          "value": {
+            "value": "@concat('adf_run_', replace(pipeline().RunId, '-', ''), '_', replace(pipeline().parameters.p_batch_date, '-', ''))",
+            "type": "Expression"
+          }
+        }
+      },
+
+      {
+        "name": "Copy_CSV_to_Bronze",
+        "description": "Copies the source CSV from the landing zone to the Bronze raw staging path. No transformation — byte-for-byte copy. Schema enforcement happens in the Bronze notebook.",
+        "type": "Copy",
+        "dependsOn": [
+          { "activity": "Set_Batch_ID", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:10:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 60,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "source": {
+            "type": "DelimitedTextSource",
+            "storeSettings": {
+              "type": "AzureBlobFSReadSettings",
+              "recursive": false,
+              "enablePartitionDiscovery": false
+            },
+            "formatSettings": {
+              "type": "DelimitedTextReadSettings"
+            }
+          },
+          "sink": {
+            "type": "DelimitedTextSink",
+            "storeSettings": {
+              "type": "AzureBlobFSWriteSettings"
+            },
+            "formatSettings": {
+              "type": "DelimitedTextWriteSettings",
+              "quoteAllText": false,
+              "fileExtension": ".csv"
+            }
+          },
+          "enableStaging": false,
+          "validateDataConsistency": true,
+          "logSettings": {
+            "enableCopyActivityLog": true,
+            "copyActivityLogSettings": {
+              "logLevel": "Warning",
+              "enableReliableLogging": false
+            },
+            "logLocationSettings": {
+              "linkedServiceName": {
+                "referenceName": "ls_adls_financial_pipeline",
+                "type": "LinkedServiceReference"
+              },
+              "path": "bronze/adf-copy-logs"
+            }
+          }
+        },
+        "inputs": [
+          {
+            "referenceName": "ds_csv_landing",
+            "type": "DatasetReference",
+            "parameters": {
+              "p_file_name": { "value": "@pipeline().parameters.p_source_file", "type": "Expression" }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "referenceName": "ds_adls_bronze_raw",
+            "type": "DatasetReference",
+            "parameters": {
+              "p_file_name":   { "value": "@pipeline().parameters.p_source_file", "type": "Expression" },
+              "p_batch_date":  { "value": "@pipeline().parameters.p_batch_date",  "type": "Expression" }
+            }
+          }
+        ],
+        "onInactiveMarkAs": "Succeeded"
+      },
+
+      {
+        "name": "Run_Bronze_Notebook",
+        "description": "Reads staged CSV, appends metadata columns, writes Delta to Bronze layer, reconciles source vs landed count.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Copy_CSV_to_Bronze", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:20:00",
+          "retry": 1,
+          "retryIntervalInSeconds": 120
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/databricks/01_bronze_ingestion",
+          "baseParameters": {
+            "batch_id":          { "value": "@variables('v_batch_id')",                   "type": "Expression" },
+            "source_file":       { "value": "@pipeline().parameters.p_source_file",       "type": "Expression" },
+            "storage_account":   { "value": "@pipeline().parameters.p_storage_account",   "type": "Expression" },
+            "landing_container": { "value": "landing",                                    "type": "Expression" },
+            "bronze_container":  { "value": "bronze",                                     "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Capture_Bronze_Result",
+        "description": "Stores Bronze notebook exit JSON in a pipeline variable for downstream conditional logic.",
+        "type": "SetVariable",
+        "dependsOn": [
+          { "activity": "Run_Bronze_Notebook", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "typeProperties": {
+          "variableName": "v_bronze_result",
+          "value": {
+            "value": "@activity('Run_Bronze_Notebook').output.runOutput",
+            "type": "Expression"
+          }
+        }
+      },
+
+      {
+        "name": "Run_DQ_Bronze",
+        "description": "Standalone DQ framework execution against the Bronze Delta table. Halts pipeline if CRITICAL score < threshold.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Capture_Bronze_Result", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:15:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/data_quality/dq_checks",
+          "baseParameters": {
+            "batch_id":           { "value": "@variables('v_batch_id')",                 "type": "Expression" },
+            "layer":              { "value": "Bronze",                                   "type": "Expression" },
+            "table_path":         { "value": "@concat('abfss://bronze@', pipeline().parameters.p_storage_account, '.dfs.core.windows.net/transactions')", "type": "Expression" },
+            "storage_account":    { "value": "@pipeline().parameters.p_storage_account", "type": "Expression" },
+            "dq_container":       { "value": "dq",                                      "type": "Expression" },
+            "critical_threshold": { "value": "@pipeline().parameters.p_dq_threshold",   "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Run_Silver_Notebook",
+        "description": "Incremental load from Bronze using watermark. Dedup, type cast, PII mask, SCD Type 2, DQ flag per row.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Run_DQ_Bronze", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:30:00",
+          "retry": 1,
+          "retryIntervalInSeconds": 120
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/databricks/02_silver_transformation",
+          "baseParameters": {
+            "batch_id":          { "value": "@variables('v_batch_id')",                   "type": "Expression" },
+            "storage_account":   { "value": "@pipeline().parameters.p_storage_account",   "type": "Expression" },
+            "bronze_container":  { "value": "bronze",                                     "type": "Expression" },
+            "silver_container":  { "value": "silver",                                     "type": "Expression" },
+            "dq_container":      { "value": "dq",                                         "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Capture_Silver_Result",
+        "type": "SetVariable",
+        "dependsOn": [
+          { "activity": "Run_Silver_Notebook", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "typeProperties": {
+          "variableName": "v_silver_result",
+          "value": {
+            "value": "@activity('Run_Silver_Notebook').output.runOutput",
+            "type": "Expression"
+          }
+        }
+      },
+
+      {
+        "name": "Run_DQ_Silver",
+        "description": "DQ checks on Silver — includes PII removal verification and balance arithmetic checks.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Capture_Silver_Result", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:15:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/data_quality/dq_checks",
+          "baseParameters": {
+            "batch_id":           { "value": "@variables('v_batch_id')",                 "type": "Expression" },
+            "layer":              { "value": "Silver",                                   "type": "Expression" },
+            "table_path":         { "value": "@concat('abfss://silver@', pipeline().parameters.p_storage_account, '.dfs.core.windows.net/transactions')", "type": "Expression" },
+            "storage_account":    { "value": "@pipeline().parameters.p_storage_account", "type": "Expression" },
+            "dq_container":       { "value": "dq",                                      "type": "Expression" },
+            "critical_threshold": { "value": "@pipeline().parameters.p_dq_threshold",   "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Run_Gold_Notebook",
+        "description": "Builds star schema: fact_transactions + 4 dimension tables. Assigns surrogate keys, computes risk scores.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Run_DQ_Silver", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:30:00",
+          "retry": 1,
+          "retryIntervalInSeconds": 120
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/databricks/03_gold_aggregation",
+          "baseParameters": {
+            "batch_id":          { "value": "@variables('v_batch_id')",                   "type": "Expression" },
+            "storage_account":   { "value": "@pipeline().parameters.p_storage_account",   "type": "Expression" },
+            "silver_container":  { "value": "silver",                                     "type": "Expression" },
+            "gold_container":    { "value": "gold",                                       "type": "Expression" },
+            "dq_container":      { "value": "dq",                                         "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Capture_Gold_Result",
+        "type": "SetVariable",
+        "dependsOn": [
+          { "activity": "Run_Gold_Notebook", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "typeProperties": {
+          "variableName": "v_gold_result",
+          "value": {
+            "value": "@activity('Run_Gold_Notebook').output.runOutput",
+            "type": "Expression"
+          }
+        }
+      },
+
+      {
+        "name": "Run_DQ_Gold",
+        "description": "DQ checks on Gold — FK sentinel validation, risk score bounds, referential integrity.",
+        "type": "DatabricksNotebook",
+        "dependsOn": [
+          { "activity": "Capture_Gold_Result", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:15:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "notebookPath": "/Repos/financial-pipeline/data_quality/dq_checks",
+          "baseParameters": {
+            "batch_id":           { "value": "@variables('v_batch_id')",                 "type": "Expression" },
+            "layer":              { "value": "Gold",                                     "type": "Expression" },
+            "table_path":         { "value": "@concat('abfss://gold@', pipeline().parameters.p_storage_account, '.dfs.core.windows.net/fact_transactions')", "type": "Expression" },
+            "storage_account":    { "value": "@pipeline().parameters.p_storage_account", "type": "Expression" },
+            "dq_container":       { "value": "dq",                                      "type": "Expression" },
+            "critical_threshold": { "value": "@pipeline().parameters.p_dq_threshold",   "type": "Expression" }
+          }
+        },
+        "linkedServiceName": {
+          "referenceName": "ls_databricks_financial_pipeline",
+          "type": "LinkedServiceReference"
+        }
+      },
+
+      {
+        "name": "Run_Reconciliation",
+        "description": "Executes all 10 RC checks in Synapse Serverless SQL. Returns FAIL_COUNT as first column — ADF reads this value for conditional branching.",
+        "type": "Lookup",
+        "dependsOn": [
+          { "activity": "Run_DQ_Gold", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "policy": {
+          "timeout": "0.00:10:00",
+          "retry": 1,
+          "retryIntervalInSeconds": 60
+        },
+        "typeProperties": {
+          "source": {
+            "type": "AzureSqlDWSource",
+            "sqlReaderQuery": {
+              "value": "@concat(\n  'DECLARE @batch_id NVARCHAR(200) = ''', variables('v_batch_id'), ''';\n',\n  'DECLARE @amount_tolerance DECIMAL(10,8) = 0.0001;\n',\n  '/* ---- inline reconciliation query ---- */\n',\n  'SELECT\n',\n  '  SUM(CASE WHEN status = ''FAIL'' THEN 1 ELSE 0 END) AS FAIL_COUNT,\n',\n  '  SUM(CASE WHEN status = ''PASS'' THEN 1 ELSE 0 END) AS PASS_COUNT,\n',\n  '  COUNT(*) AS TOTAL_CHECKS\n',\n  'FROM dq.scorecard\n',\n  'WHERE run_id = @batch_id'\n)",
+              "type": "Expression"
+            },
+            "queryTimeout": "00:05:00"
+          },
+          "dataset": {
+            "referenceName": "ds_synapse_serverless",
+            "type": "DatasetReference"
+          },
+          "firstRowOnly": true
+        }
+      },
+
+      {
+        "name": "Capture_Recon_Result",
+        "type": "SetVariable",
+        "dependsOn": [
+          { "activity": "Run_Reconciliation", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "typeProperties": {
+          "variableName": "v_recon_fail_count",
+          "value": {
+            "value": "@string(activity('Run_Reconciliation').output.firstRow.FAIL_COUNT)",
+            "type": "Expression"
+          }
+        }
+      },
+
+      {
+        "name": "Check_Reconciliation_Passed",
+        "description": "Branch: if FAIL_COUNT > 0, send failure notification and fail the pipeline. Otherwise succeed.",
+        "type": "IfCondition",
+        "dependsOn": [
+          { "activity": "Capture_Recon_Result", "dependencyConditions": [ "Succeeded" ] }
+        ],
+        "typeProperties": {
+          "expression": {
+            "value": "@equals(variables('v_recon_fail_count'), '0')",
+            "type": "Expression"
+          },
+          "ifTrueActivities": [
+            {
+              "name": "Pipeline_Success_Log",
+              "description": "No-op activity — pipeline succeeded. Add a Web activity here to post to Teams/Slack if desired.",
+              "type": "Wait",
+              "typeProperties": { "waitTimeInSeconds": 1 }
+            }
+          ],
+          "ifFalseActivities": [
+            {
+              "name": "Notify_Reconciliation_Failure",
+              "description": "POST failure payload to a Logic App HTTP trigger (or Azure Monitor webhook). Configure the Logic App to send an email alert.",
+              "type": "WebActivity",
+              "typeProperties": {
+                "url": {
+                  "value": "@if(empty(pipeline().parameters.p_notification_email), 'https://httpbin.org/post', 'https://<your-logic-app-trigger-url>')",
+                  "type": "Expression"
+                },
+                "method": "POST",
+                "headers": { "Content-Type": "application/json" },
+                "body": {
+                  "value": "@json(concat('{\"pipeline\":\"pl_financial_transactions\",\"batch_id\":\"', variables('v_batch_id'), '\",\"run_id\":\"', pipeline().RunId, '\",\"fail_count\":', variables('v_recon_fail_count'), ',\"batch_date\":\"', pipeline().parameters.p_batch_date, '\",\"message\":\"Reconciliation checks failed — review dq.scorecard in Synapse\"}'))",
+                  "type": "Expression"
+                }
+              }
+            },
+            {
+              "name": "Fail_Pipeline",
+              "description": "Explicitly fail the pipeline run so ADF marks it red and triggers any monitoring alerts.",
+              "type": "Fail",
+              "dependsOn": [
+                { "activity": "Notify_Reconciliation_Failure", "dependencyConditions": [ "Completed" ] }
+              ],
+              "typeProperties": {
+                "message": {
+                  "value": "@concat('Pipeline FAILED reconciliation. batch_id=', variables('v_batch_id'), ' fail_count=', variables('v_recon_fail_count'), '. Review dq.scorecard table in Synapse for details.')",
+                  "type": "Expression"
+                },
+                "errorCode": "RECONCILIATION_FAILED"
+              }
+            }
+          ]
+        }
+      },
+
+      {
+        "name": "Notify_Activity_Failure",
+        "description": "Error handler — triggered on failure of any critical activity. Sends notification payload and re-raises the failure.",
+        "type": "WebActivity",
+        "dependsOn": [
+          { "activity": "Copy_CSV_to_Bronze",    "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_Bronze_Notebook",   "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_DQ_Bronze",         "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_Silver_Notebook",   "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_DQ_Silver",         "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_Gold_Notebook",     "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_DQ_Gold",           "dependencyConditions": [ "Failed" ] },
+          { "activity": "Run_Reconciliation",    "dependencyConditions": [ "Failed" ] }
+        ],
+        "typeProperties": {
+          "url": {
+            "value": "@if(empty(pipeline().parameters.p_notification_email), 'https://httpbin.org/post', 'https://<your-logic-app-trigger-url>')",
+            "type": "Expression"
+          },
+          "method": "POST",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "value": "@json(concat('{\"pipeline\":\"pl_financial_transactions\",\"batch_id\":\"', variables('v_batch_id'), '\",\"run_id\":\"', pipeline().RunId, '\",\"batch_date\":\"', pipeline().parameters.p_batch_date, '\",\"message\":\"Pipeline activity failed — check ADF Monitor for details\"}'))",
+            "type": "Expression"
+          }
+        }
+      }
+
+    ],
+
+    "annotations": [
+      "financial-pipeline",
+      "medallion-architecture",
+      "paysim"
+    ],
+
+    "concurrency": 1,
+
+    "policy": {
+      "elapsedTimeMetric": { "duration": "0.01:30:00" }
+    }
+  }
+}

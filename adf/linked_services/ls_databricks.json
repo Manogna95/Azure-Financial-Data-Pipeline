@@ -1,0 +1,31 @@
+{
+  "name": "ls_databricks_financial_pipeline",
+  "type": "Microsoft.DataFactory/factories/linkedservices",
+  "properties": {
+    "description": "Azure Databricks workspace — Standard tier, existing interactive cluster or new job cluster per run.",
+    "type": "AzureDatabricks",
+    "typeProperties": {
+      "domain": "https://adb-<workspace-id>.<region-id>.azuredatabricks.net",
+      "authentication": "MSI",
+      "workspaceResourceId": "/subscriptions/<subscription-id>/resourceGroups/rg-financial-pipeline/providers/Microsoft.Databricks/workspaces/dbw-financial-pipeline",
+      "existingClusterId": "<cluster-id>",
+      "clusterOption": "existing"
+    },
+    "annotations": [
+      "financial-pipeline",
+      "databricks",
+      "managed-identity"
+    ],
+    "connectVia": {
+      "referenceName": "AutoResolveIntegrationRuntime",
+      "type": "IntegrationRuntimeReference"
+    }
+  },
+  "_setupNotes": {
+    "step1": "In ADF Studio → Manage → Linked Services → New → Azure Databricks",
+    "step2": "Authentication: Managed Identity (requires ADF MSI added to Databricks workspace via Access Control)",
+    "step3": "Replace <workspace-id>, <region-id>, <subscription-id>, <cluster-id> with your actual values",
+    "step4": "Cluster ID is found in Databricks → Compute → your cluster → Configuration tab → Tags",
+    "alternativeAuth": "If MSI not available on free tier, use Access Token: set authentication='accessToken' and store token in Azure Key Vault → ADF Key Vault linked service"
+  }
+}

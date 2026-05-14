@@ -1,0 +1,42 @@
+{
+  "name": "tr_financial_pipeline_daily",
+  "type": "Microsoft.DataFactory/factories/triggers",
+  "properties": {
+    "description": "Daily schedule trigger — fires at 02:00 UTC (before Canadian business hours). Passes today's date as batch_date.",
+    "type": "ScheduleTrigger",
+    "typeProperties": {
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "startTime": "2024-01-15T02:00:00Z",
+        "endTime":   null,
+        "timeZone":  "UTC",
+        "schedule": {}
+      }
+    },
+    "pipelines": [
+      {
+        "pipelineReference": {
+          "referenceName": "pl_financial_transactions",
+          "type": "PipelineReference"
+        },
+        "parameters": {
+          "p_batch_date":          "@formatDateTime(trigger().scheduledTime, 'yyyy-MM-dd')",
+          "p_source_file":         "transactions_sample.csv",
+          "p_storage_account":     "adlsfinpipeline",
+          "p_dq_threshold":        "0.95",
+          "p_notification_email":  ""
+        }
+      }
+    ],
+    "annotations": [
+      "financial-pipeline",
+      "daily-schedule"
+    ]
+  },
+  "_setupNotes": {
+    "activation": "Trigger is created in STOPPED state. Activate via ADF Studio → Manage → Triggers → tr_financial_pipeline_daily → Start",
+    "freeTrialWarning": "Daily trigger will fire every day. With the 1,000-row sample, each run uses ~$0.10–0.30 of Databricks credits. Monitor your $200 credit balance in Azure Portal → Cost Management.",
+    "manualRun": "For portfolio demo, prefer manual trigger: ADF Studio → Author → Pipelines → pl_financial_transactions → Add Trigger → Trigger Now"
+  }
+}
